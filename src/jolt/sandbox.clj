@@ -121,3 +121,13 @@
       (when-let [v (:vm s)] (vm/stop! v))
       (reset! (:state pool) {:vm nil :busy false})))
   :closed)
+
+(defn pool-add-egress!
+  "Live-add {:domain s :port n} to the pool's warm VM egress allow-list without
+  a reboot (the HITL 'allow' behind a failed network request). Returns the
+  updated {:allow-domains .. :allow-ports ..}. Throws when the pool has no VM."
+  [pool {:keys [domain port]}]
+  (locking (:state pool)
+    (let [vm (:vm @(:state pool))]
+      (when-not vm (throw (ex-info "pool has no warm VM to edit egress on" {})))
+      (vm/add-egress! vm {:domain domain :port port}))))
