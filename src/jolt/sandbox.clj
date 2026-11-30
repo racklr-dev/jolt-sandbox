@@ -131,3 +131,19 @@
     (let [vm (:vm @(:state pool))]
       (when-not vm (throw (ex-info "pool has no warm VM to edit egress on" {})))
       (vm/add-egress! vm {:domain domain :port port}))))
+
+(defn pool-warm!
+  "Boot the pool's warm VM eagerly, so the first exec doesn't pay the boot (and
+  any boot failure surfaces now, not on the first tool call). Returns :warm;
+  throws if the boot fails."
+  [pool]
+  (with-pooled* pool (constantly :warm)))
+
+(defn pool-info
+  "Describe the pool's warm VM: {:warm? bool :busy? bool :ip s :tap s} (or
+  {:warm? false} when no VM has booted yet)."
+  [pool]
+  (let [s @(:state pool)]
+    (if-let [v (:vm s)]
+      {:warm? true :busy? (:busy s) :ip (:ip v) :tap (:tap v)}
+      {:warm? false :busy? false})))
