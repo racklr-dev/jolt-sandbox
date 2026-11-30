@@ -1,10 +1,10 @@
 {;; jolt-sandbox is a convenience layer over jolt-microvm, so it floors at the
- ;; same 0.8.28 as the rest of the stack.
- :jolt/min-version "0.8.28"
+ ;; same 0.8.32 as the rest of the stack.
+ :jolt/min-version "0.8.32"
 
  :paths ["src"]
  :deps {racklr-dev/jolt-microvm
         {:git/url "https://github.com/racklr-dev/jolt-microvm"
-         :git/sha "441346dd005ea6616634ac3b731a9b13b9c2931f"}}
+         :git/sha "50e1bdcf2d9b80e3e7e827427739a783bf83a765"}}
 
  :tasks {test "jolt run test/jolt/check_test.clj"}}
