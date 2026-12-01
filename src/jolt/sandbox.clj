@@ -4,8 +4,12 @@
 ;; Two shapes:
 ;;   one-shot  (sb/run, sb/lang)      any image incl. distroless, cold boot each
 ;;                                     call, returns {:stdout :stderr :exit}
-;;   warm      (sb/with-session, pool) alpine ssh-session VM kept alive across
-;;                                     many execs — for agents/long-running work
+;;   warm      (sb/with-session, sb/make-sandbox) alpine ssh-session VM kept
+;;                                     alive across many execs — for agents and
+;;                                     long-running work
+;;
+;; A sandbox is ONE warm microVM. The multi-VM "pool" (LRU warm-set, admission,
+;; hibernate/restore) is faraday.pool, layered on top of this.
 (ns jolt.sandbox
   (:require [jolt.microvm :as vm]))
 
@@ -65,120 +69,135 @@
   [vm command & {:keys [cwd timeout-ms] :or {cwd "/workspace" timeout-ms 300000}}]
   (vm/exec! vm command :cwd cwd :timeout-ms timeout-ms))
 
-;; -- pool ---------------------------------------------------------------------
-(defrecord Pool [opts state])
+;; -- sandbox (one warm VM) ----------------------------------------------------
+(defrecord Sandbox [opts state])
 
-(defn make-pool
-  "Create a pool holding one warm VM per opts (reused across calls). opts is the
+(defn make-sandbox
+  "Create a sandbox: one warm VM per opts, reused across execs. opts is the
   vm/start! opts map."
   [opts]
-  (->Pool opts (atom {:vm nil :busy false})))
+  (->Sandbox opts (atom {:vm nil :busy false})))
 
-(defn- acquire [pool]
-  (locking (:state pool)
+(defn- acquire [sandbox]
+  (locking (:state sandbox)
     (loop []
-      (let [s @(:state pool)]
+      (let [s @(:state sandbox)]
         (if (:busy s)
           (do (Thread/sleep 10) (recur))
-          (let [vm (or (:vm s) (vm/start! (:opts pool)))]
-            (swap! (:state pool) assoc :busy true :vm vm)
+          (let [vm (or (:vm s) (vm/start! (:opts sandbox)))]
+            (swap! (:state sandbox) assoc :busy true :vm vm)
             vm))))))
 
-(defn- release [pool _vm]
-  (swap! (:state pool) assoc :busy false)
+(defn- release [sandbox _vm]
+  (swap! (:state sandbox) assoc :busy false)
   nil)
 
-(defmacro with-pooled
-  "Check out the pool's warm VM, run body with vm bound, then return it warm."
-  [vm-sym pool & body]
-  `(let [~vm-sym (acquire ~pool)]
+(defmacro with-sandbox
+  "Check out the sandbox's warm VM, run body with vm bound, then return it warm."
+  [vm-sym sandbox & body]
+  `(let [~vm-sym (acquire ~sandbox)]
      (try
        ~@body
-       (finally (release ~pool ~vm-sym)))))
+       (finally (release ~sandbox ~vm-sym)))))
 
-(defn- with-pooled* [pool f]
-  (let [v (acquire pool)]
-    (try (f v) (finally (release pool v)))))
+(defn- with-sandbox* [sandbox f]
+  (let [v (acquire sandbox)]
+    (try (f v) (finally (release sandbox v)))))
 
-(defn pool-exec
-  "Run a command on the pool's warm VM. Returns {:stdout :stderr :exit}, plus
+(defn exec
+  "Run a command on the sandbox's warm VM. Returns {:stdout :stderr :exit}, plus
   :interrupted? true when an :interrupt atom fired mid-command."
-  [pool command & {:keys [cwd timeout-ms interrupt interrupt-poll-ms]
-                   :or {cwd "/workspace" timeout-ms 300000}}]
-  (with-pooled* pool (fn [v] (vm/exec v command :cwd cwd :timeout-ms timeout-ms
-                                       :interrupt interrupt :interrupt-poll-ms interrupt-poll-ms))))
+  [sandbox command & {:keys [cwd timeout-ms interrupt interrupt-poll-ms]
+                      :or {cwd "/workspace" timeout-ms 300000}}]
+  (with-sandbox* sandbox (fn [v] (vm/exec v command :cwd cwd :timeout-ms timeout-ms
+                                           :interrupt interrupt :interrupt-poll-ms interrupt-poll-ms))))
 
-(defn pool-exec!
-  "Like pool-exec but throws on nonzero exit."
-  [pool command & {:keys [cwd timeout-ms] :or {cwd "/workspace" timeout-ms 300000}}]
-  (with-pooled* pool (fn [v] (vm/exec! v command :cwd cwd :timeout-ms timeout-ms))))
+(defn exec!
+  "Like exec but throws on nonzero exit."
+  [sandbox command & {:keys [cwd timeout-ms] :or {cwd "/workspace" timeout-ms 300000}}]
+  (with-sandbox* sandbox (fn [v] (vm/exec! v command :cwd cwd :timeout-ms timeout-ms))))
 
-(defn close-pool!
-  "Stop the pool's warm VM. Call only when no thread is inside with-pooled."
-  [pool]
-  (locking (:state pool)
-    (let [s @(:state pool)]
+(defn close!
+  "Stop the sandbox's warm VM. Call only when no thread is inside with-sandbox."
+  [sandbox]
+  (locking (:state sandbox)
+    (let [s @(:state sandbox)]
       (when-let [v (:vm s)] (vm/stop! v))
-      (reset! (:state pool) {:vm nil :busy false})))
+      (reset! (:state sandbox) {:vm nil :busy false})))
   :closed)
 
-(defn pool-add-egress!
-  "Live-add {:domain s :port n} to the pool's warm VM egress allow-list without
-  a reboot (the HITL 'allow' behind a failed network request). Returns the
-  updated {:allow-domains .. :allow-ports ..}. Throws when the pool has no VM."
-  [pool {:keys [domain port]}]
-  (locking (:state pool)
-    (let [vm (:vm @(:state pool))]
-      (when-not vm (throw (ex-info "pool has no warm VM to edit egress on" {})))
+(defn add-egress!
+  "Live-add {:domain s :port n} to the sandbox's egress allow-list without a
+  reboot (the HITL 'allow' behind a failed network request). Returns the updated
+  {:allow-domains .. :allow-ports ..}. Throws when the sandbox has no VM."
+  [sandbox {:keys [domain port]}]
+  (locking (:state sandbox)
+    (let [vm (:vm @(:state sandbox))]
+      (when-not vm (throw (ex-info "sandbox has no warm VM to edit egress on" {})))
       (vm/add-egress! vm {:domain domain :port port}))))
 
-(defn pool-warm!
-  "Boot the pool's warm VM eagerly, so the first exec doesn't pay the boot (and
-  any boot failure surfaces now, not on the first tool call). Returns :warm;
-  throws if the boot fails."
-  [pool]
-  (with-pooled* pool (constantly :warm)))
+(defn warm!
+  "Boot the sandbox's VM eagerly, so the first exec doesn't pay the boot (and any
+  boot failure surfaces now, not on the first exec). Returns :warm; throws if
+  the boot fails."
+  [sandbox]
+  (with-sandbox* sandbox (constantly :warm)))
 
-(defn pool-info
-  "Describe the pool's warm VM: {:warm? bool :busy? bool :ip s :tap s} (or
-  {:warm? false} when no VM has booted yet)."
-  [pool]
-  (let [s @(:state pool)]
+(defn status
+  "Describe the sandbox: {:warm? bool :busy? bool :ip s :tap s} (or {:warm? false}
+  when no VM has booted yet)."
+  [sandbox]
+  (let [s @(:state sandbox)]
     (if-let [v (:vm s)]
       {:warm? true :busy? (:busy s) :ip (:ip v) :tap (:tap v)}
       {:warm? false :busy? false})))
 
 ;; -- snapshot (the sandbox owns suspend/resume; the pool layer just manages N) --
 
-(defn- vm-of [pool]
-  (:vm @(:state pool)))
+(defn- vm-of [sandbox]
+  (:vm @(:state sandbox)))
 
 (defn- snapshot-template
   "A VM-shaped map (image + cache-dir + arch) for snapshot ops that touch the
-  cached base, not the running VM — restore/list/delete work on a stopped pool."
-  [pool]
-  (let [opts (:opts pool)]
+  cached base, not the running VM — restore/list/delete work on a stopped sandbox."
+  [sandbox]
+  (let [opts (:opts sandbox)]
     {:image (:image opts)
      :cache-dir (:cache-dir opts)
      :opts {:arch (:arch opts)}}))
 
 (defn save-snapshot!
   "Save a named snapshot of the sandbox VM's rootfs (VM must be running)."
-  [pool name]
-  (vm/save-snapshot! (vm-of pool) name))
+  [sandbox name]
+  (vm/save-snapshot! (vm-of sandbox) name))
 
 (defn list-snapshots
   "List the sandbox's saved snapshot names."
-  [pool]
-  (vm/list-snapshots (snapshot-template pool)))
+  [sandbox]
+  (vm/list-snapshots (snapshot-template sandbox)))
 
 (defn restore-snapshot!
   "Restore a named snapshot over the cached base (takes effect next start!);
   the VM must be stopped."
-  [pool name]
-  (vm/restore-snapshot! (snapshot-template pool) name))
+  [sandbox name]
+  (vm/restore-snapshot! (snapshot-template sandbox) name))
 
 (defn delete-snapshot!
   "Delete a named snapshot."
-  [pool name]
-  (vm/delete-snapshot! (snapshot-template pool) name))
+  [sandbox name]
+  (vm/delete-snapshot! (snapshot-template sandbox) name))
+
+;; -- deprecated "pool" aliases ------------------------------------------------
+;; A sandbox is one VM; "pool" now names the multi-VM management layer
+;; (faraday.pool). These keep older callers working during the rename.
+(def make-pool "deprecated — use make-sandbox" make-sandbox)
+(def pool-exec "deprecated — use exec" exec)
+(def pool-exec! "deprecated — use exec!" exec!)
+(def close-pool! "deprecated — use close!" close!)
+(def pool-add-egress! "deprecated — use add-egress!" add-egress!)
+(def pool-warm! "deprecated — use warm!" warm!)
+(def pool-info "deprecated — use status" status)
+(defmacro with-pooled
+  "deprecated — use with-sandbox"
+  [vm-sym sandbox & body]
+  `(with-sandbox [~vm-sym ~sandbox] ~@body))
