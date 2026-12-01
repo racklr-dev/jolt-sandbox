@@ -147,3 +147,38 @@
     (if-let [v (:vm s)]
       {:warm? true :busy? (:busy s) :ip (:ip v) :tap (:tap v)}
       {:warm? false :busy? false})))
+
+;; -- snapshot (the sandbox owns suspend/resume; the pool layer just manages N) --
+
+(defn- vm-of [pool]
+  (:vm @(:state pool)))
+
+(defn- snapshot-template
+  "A VM-shaped map (image + cache-dir + arch) for snapshot ops that touch the
+  cached base, not the running VM — restore/list/delete work on a stopped pool."
+  [pool]
+  (let [opts (:opts pool)]
+    {:image (:image opts)
+     :cache-dir (:cache-dir opts)
+     :opts {:arch (:arch opts)}}))
+
+(defn save-snapshot!
+  "Save a named snapshot of the sandbox VM's rootfs (VM must be running)."
+  [pool name]
+  (vm/save-snapshot! (vm-of pool) name))
+
+(defn list-snapshots
+  "List the sandbox's saved snapshot names."
+  [pool]
+  (vm/list-snapshots (snapshot-template pool)))
+
+(defn restore-snapshot!
+  "Restore a named snapshot over the cached base (takes effect next start!);
+  the VM must be stopped."
+  [pool name]
+  (vm/restore-snapshot! (snapshot-template pool) name))
+
+(defn delete-snapshot!
+  "Delete a named snapshot."
+  [pool name]
+  (vm/delete-snapshot! (snapshot-template pool) name))
