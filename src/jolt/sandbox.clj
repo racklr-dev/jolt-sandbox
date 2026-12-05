@@ -11,7 +11,8 @@
 ;; A sandbox is ONE warm microVM. The multi-VM "pool" (LRU warm-set, admission,
 ;; hibernate/restore) is faraday.pool, layered on top of this.
 (ns jolt.sandbox
-  (:require [jolt.microvm :as vm]))
+  (:require [jolt.microvm :as vm]
+            [jolt.sandbox.status :as status]))
 
 ;; -- language registry --------------------------------------------------------
 (defonce ^:private languages
@@ -144,13 +145,15 @@
   (with-sandbox* sandbox (constantly :warm)))
 
 (defn status
-  "Describe the sandbox: {:warm? bool :busy? bool :ip s :tap s} (or {:warm? false}
-  when no VM has booted yet)."
+  "Describe the sandbox: {:warm? bool :busy? bool :ip s :tap s :egress ..} (or
+  {:warm? false} when no VM has booted yet). The :egress is the VM's resolved
+  allow-list, so sandbox_status reports it (a dropped :egress made the agent
+  read allow-domains nil even when the dnsmasq allow-list was live)."
   [sandbox]
-  (let [s @(:state sandbox)]
-    (if-let [v (:vm s)]
-      {:warm? true :busy? (:busy s) :ip (:ip v) :tap (:tap v)}
-      {:warm? false :busy? false})))
+  (let [s @(:state sandbox)
+        v (:vm s)]
+    (status/status-map (:busy s)
+                       (when v {:ip (:ip v) :tap (:tap v) :egress @(:egress v)}))))
 
 ;; -- snapshot (the sandbox owns suspend/resume; the pool layer just manages N) --
 
