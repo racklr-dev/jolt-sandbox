@@ -67,7 +67,7 @@
 
 (defn session-exec!
   "Convenience: run a command on a warm VM session, throwing on nonzero exit."
-  [vm command & {:keys [cwd timeout-ms] :or {cwd "/workspace" timeout-ms 300000}}]
+  [vm command & {:keys [cwd timeout-ms] :or {timeout-ms 300000}}]
   (vm/exec! vm command :cwd cwd :timeout-ms timeout-ms))
 
 ;; -- sandbox (one warm VM) ----------------------------------------------------
@@ -109,13 +109,13 @@
   "Run a command on the sandbox's warm VM. Returns {:stdout :stderr :exit}, plus
   :interrupted? true when an :interrupt atom fired mid-command."
   [sandbox command & {:keys [cwd timeout-ms interrupt interrupt-poll-ms]
-                      :or {cwd "/workspace" timeout-ms 300000}}]
+                      :or {timeout-ms 300000}}]
   (with-sandbox* sandbox (fn [v] (vm/exec v command :cwd cwd :timeout-ms timeout-ms
                                            :interrupt interrupt :interrupt-poll-ms interrupt-poll-ms))))
 
 (defn exec!
   "Like exec but throws on nonzero exit."
-  [sandbox command & {:keys [cwd timeout-ms] :or {cwd "/workspace" timeout-ms 300000}}]
+  [sandbox command & {:keys [cwd timeout-ms] :or {timeout-ms 300000}}]
   (with-sandbox* sandbox (fn [v] (vm/exec! v command :cwd cwd :timeout-ms timeout-ms))))
 
 (defn close!
