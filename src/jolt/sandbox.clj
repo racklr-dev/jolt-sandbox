@@ -153,7 +153,11 @@
   (let [s @(:state sandbox)
         v (:vm s)]
     (status/status-map (:busy s)
-                       (when v {:ip (:ip v) :tap (:tap v) :egress @(:egress v)}))))
+                       (when v {:ip (:ip v) :tap (:tap v) :egress @(:egress v)
+                                ;; the guest's libkrun allocation as it was booted:
+                                ;; the VM record carries the start! opts
+                                :memory-mib (some-> v :opts :memory-mib)
+                                :cpus (some-> v :opts :cpus)}))))
 
 ;; -- snapshot (the sandbox owns suspend/resume; the pool layer just manages N) --
 
