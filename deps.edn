@@ -5,6 +5,6 @@
  :paths ["src"]
  :deps {racklr-dev/jolt-microvm
         {:git/url "https://github.com/racklr-dev/jolt-microvm"
-         :git/sha "c334eec16262d565670a556dd5ddc6edf4a48516"}}
+         :git/sha "9b4d41f69f8876b8d6fa67984687d259a563e220"}}
 
  :tasks {test "jolt run test/jolt/check_test.clj"}}
