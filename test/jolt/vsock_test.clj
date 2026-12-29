@@ -99,12 +99,16 @@
                                   :vsock {:unix-ports [{:port 6101 :path path}]}
                                   :project-dir (System/getProperty "user.dir")})]
     (try
-      (sb/with-sandbox vm sandbox
-        (let [r (sb/session-exec! vm (str "python3 -c " (shq guest-connect-script) " 6101"))]
-          (assert (zero? (:exit r)) (str "warm exec exit " (:exit r) " err " (:stderr r)))
-          (assert (str/includes? (:stdout r) "reply:echo:ping-from-guest")
-                  (str "warm guest did not get the echo: " r))
-          (println "PASS sandbox warm :vsock host->guest")))
+      ;; sb/exec is the public warm-session entry point: it checks the warm VM
+      ;; out (which carries the :vsock opts), runs the command, returns it warm.
+      ;; (with-sandbox's macro expands to the private acquire/release, so it is
+      ;; not usable from another namespace.)
+      (let [r (sb/exec sandbox (str "python3 -c " (shq guest-connect-script) " 6101")
+                       :timeout-ms 300000)]
+        (assert (zero? (:exit r)) (str "warm exec exit " (:exit r) " err " (:stderr r)))
+        (assert (str/includes? (:stdout r) "reply:echo:ping-from-guest")
+                (str "warm guest did not get the echo: " r))
+        (println "PASS sandbox warm :vsock host->guest"))
       (finally
         (sb/close! sandbox)
         (:stop! server)))))
