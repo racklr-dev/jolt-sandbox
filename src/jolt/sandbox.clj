@@ -45,7 +45,10 @@
   "Run a command one-shot in a sandbox VM (direct-exec; any image incl.
   distroless, no SSH/shell). Returns {:stdout :stderr :exit}.
   opts: :image :cmd [exe arg...], :packages (alpine seed), :arch, :cpus,
-  :memory-mib, :cache-dir, :project-dir, :timeout-ms."
+  :memory-mib, :cache-dir, :project-dir, :timeout-ms, :vsock (see
+  jolt.microvm.vsock — surface a host unix socket to the guest over
+  virtio-vsock, in either direction; passed straight through to
+  jolt.microvm/run-image!)."
   [opts]
   (vm/run-image! opts))
 
