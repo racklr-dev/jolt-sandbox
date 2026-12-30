@@ -12,6 +12,7 @@
 ;; hibernate/restore) is faraday.pool, layered on top of this.
 (ns jolt.sandbox
   (:require [jolt.microvm :as vm]
+            [jolt.microvm.stream :as strm]
             [jolt.sandbox.status :as status]))
 
 ;; -- language registry --------------------------------------------------------
@@ -146,6 +147,41 @@
   the boot fails."
   [sandbox]
   (with-sandbox* sandbox (constantly :warm)))
+
+;; -- streaming sessions (a jolt-exec daemon inside the guest) -------------------
+;;
+;; A warm VM can also be reached through a multiplexed stream session instead
+;; of one SSH command per exec: jolt.microvm.stream delivers the jolt-exec
+;; daemon into the guest (staging the glibc libs it needs) and N concurrent
+;; streams share one connection. sb/exec stays the default — it needs no daemon
+;; in the guest — but when the exec cadence is the cost, hold one session.
+
+(defn stream-session
+  "Open a multiplexed stream session into the sandbox's warm VM (booting it if
+  needed — the first session pays the boot and the daemon staging). opts is a
+  jolt.microvm.stream/session! opts map (:transport :tcp|:vsock, :vsock-port,
+  :daemon-binary, :daemon-port, :connect-timeout-ms, :remote-dir); the warm VM
+  is merged in as :vm. The caller owns the session: close! it when done (the VM
+  keeps running; sb/close! is what stops it)."
+  [sandbox opts]
+  (with-sandbox* sandbox (fn [v] (strm/session! (merge {:vm v} opts)))))
+
+(defmacro with-stream-session
+  "Open a stream session on the sandbox's warm VM, bind it to sym, run body,
+  close! the session in a finally. opts is the stream-session opts map."
+  [[sym sandbox opts] & body]
+  `(let [~sym (stream-session ~sandbox ~opts)]
+     (try
+       ~@body
+       (finally (strm/close! ~sym)))))
+
+(defn stream-run
+  "Run one argv vector through the sandbox's stream session, answering
+  {:stdout :stderr :exit} — the sb/exec shape over the stream transport.
+  Opens and closes a session per call; for many commands, hold one session
+  with with-stream-session and jolt.microvm.stream/run."
+  [sandbox cmd opts]
+  (with-stream-session [s sandbox opts] (strm/run s cmd)))
 
 (defn status
   "Describe the sandbox: {:warm? bool :busy? bool :ip s :tap s :egress ..} (or
